@@ -114,7 +114,18 @@ try{
  await expect('/api/admin','PATCH',{resource:'settings',ordering_enabled:true,delivery_enabled:true,delivery_minimum_cents:2000,default_delivery_fee_cents:300},200,cookie);
  const updated=await expect('/api/storefront','GET',undefined,200);assert.equal(updated.data.settings.orderingEnabled,true);
  const date=easternFuture(),order={name:'Test Customer',phone:'2165550101',date,time:'18:00',address:'123 Test Street, Cleveland OH 44101',notes:'Integration test',fulfillment:'delivery',requestId:randomUUID(),items:[{slug:'juwar-roti',quantity:2}],website:''};
- const created=await expect('/api/orders','POST',order,201);assert.equal(created.data.order.totalCents,2300);assert.equal(created.data.order.deliveryFeeCents,300);
+ // Regression: contact apps copy bidi marks, nonbreaking spaces and non-ASCII hyphens.
+ for (const [patch, message] of [
+   [{name:'x'}, 'Please enter your name (at least two characters).'],
+   [{phone:'invalid'}, 'Please enter a valid phone number.'],
+   [{date:'2026-02-30'}, 'Please select a valid pickup or delivery date.'],
+   [{time:'25:00'}, 'Please select a valid time (Eastern).'],
+   [{requestId:'invalid'}, 'Order request ID is invalid. Please reload the page and try again.'],
+ ]) {
+   const invalid=await expect('/api/orders','POST',{...order,...patch},400);
+   assert.equal(invalid.data.error,message);
+ }
+ const created=await expect('/api/orders','POST',{...order,phone:'\u202a+1\u00a0(216)\u00a0555\u20110101\u202c'},201);assert.equal(created.data.order.totalCents,2300);assert.equal(created.data.order.deliveryFeeCents,300);
  const firstOrderMenu=(await expect('/api/storefront','GET',undefined,200)).data;
  assert.equal(firstOrderMenu.products.find(p=>p.id==='juwar-roti').recentOrders24h,2,'First saved order must produce a visible recent-order badge');
  assert.equal(firstOrderMenu.products.find(p=>p.id==='ragi-roti').recentOrders24h,0,'Products without orders must not display an invented count');
