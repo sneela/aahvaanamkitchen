@@ -12,9 +12,14 @@ export async function POST(request: NextRequest) {
     if (!mongoConfigured()) return badRequest('Online order requests are not configured. Please contact us on WhatsApp.', 503);
     const b = await parseBody(request);
     if (b.website) return badRequest('Request rejected');
-    const requestId = str(b.requestId, 40), name = str(b.name, 100), phone = str(b.phone, 30);
+    const requestId = str(b.requestId, 40), name = str(b.name, 100), phoneInput = str(b.phone, 100);
     const date = str(b.date, 10), time = str(b.time, 5), address = str(b.address, 400), notes = str(b.notes, 1000);
-    if (!isUuid(requestId) || name.length < 2 || !/^[+\d().\s-]{7,30}$/.test(phone) || !isDate(date) || !isTime(time)) return badRequest('Invalid name, phone, date, time, or request ID');
+    const phone = phoneInput.normalize('NFKC').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u2010-\u2015\u2212]/g, '-').trim();
+    if (name.length < 2) return badRequest('Please enter your name (at least two characters).');
+    if (!/^[+\d().\s-]{7,30}$/.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, ''))) return badRequest('Please enter a valid phone number.');
+    if (!isDate(date)) return badRequest('Please select a valid pickup or delivery date.');
+    if (!isTime(time)) return badRequest('Please select a valid time (Eastern).');
+    if (!isUuid(requestId)) return badRequest('Order request ID is invalid. Please reload the page and try again.');
     if (b.fulfillment !== 'pickup' && b.fulfillment !== 'delivery') return badRequest('Choose pickup or delivery');
     if (b.fulfillment === 'delivery' && address.length < 8) return badRequest('Delivery address required');
     if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > 30) return badRequest('Invalid cart');
