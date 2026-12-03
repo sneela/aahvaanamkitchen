@@ -1,6 +1,8 @@
 import 'server-only';
 import webpush from 'web-push';
 import { mongoDb } from '@/lib/mongodb/client';
+import { randomUUID } from 'node:crypto';
+
 export async function notifyAdminDevices(orderNumber: number) {
   const publicKey = process.env.VAPID_PUBLIC_KEY;
   const privateKey = process.env.VAPID_PRIVATE_KEY;
@@ -8,16 +10,48 @@ export async function notifyAdminDevices(orderNumber: number) {
   if (!publicKey || !privateKey || !contact) return;
   webpush.setVapidDetails(contact, publicKey, privateKey);
   const db = await mongoDb();
-  const subscriptions = await db.collection('push_subscriptions').find().limit(25).toArray();
-  await Promise.allSettled(subscriptions.map(async sub => {
+  const deliveries = db.collection<{ _id: string; state: string; leaseUntil: Date; token: string; attempts: number; updatedAt: Date }>('push_deliveries');
+  const subscriptions = db.collection('push_subscriptions');
+  // Stream in bounded batches rather than silently dropping devices after 25.
+  const cursor = subscriptions.find().batchSize(10);
+  const send = async (sub: Awaited<ReturnType<typeof subscriptions.findOne>>) => {
+    if (!sub) return;
+    const id = orderNumber + ':' + String(sub._id);
+    const token = randomUUID();
+    const now = new Date();
     try {
-      await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys },
-        JSON.stringify({ body: 'New order #' + orderNumber + ' received. Open the admin dashboard.', tag: 'order-' + orderNumber }),
-        { TTL: 3600 });
-    } catch (error: any) {
-      if (error?.statusCode === 404 || error?.statusCode === 410) {
-        await db.collection('push_subscriptions').deleteOne({ _id: sub._id });
-      } else console.error('Web push delivery failed', error?.statusCode || 'unknown');
+      const claim = await deliveries.findOneAndUpdate(
+        { _id: id, state: { $nin: ['sent', 'expired', 'failed'] }, leaseUntil: { $lte: now }, attempts: { $lt: 3 } },
+        { $set: { state: 'sending', token, leaseUntil: new Date(now.getTime() + 60000), updatedAt: now }, $inc: { attempts: 1 } },
+        { upsert: true, returnDocument: 'after' }
+      );
+      if (!claim) return;
+      const finish = async (state: string) => deliveries.updateOne({ _id: id, token }, { $set: { state, leaseUntil: new Date(0), updatedAt: new Date() } });
+      try {
+        await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys },
+          JSON.stringify({ body: 'New order #' + orderNumber + ' received. Open the admin dashboard.', tag: 'order-' + orderNumber }),
+          { TTL: 3600, timeout: 5000 });
+        await finish('sent');
+      } catch (error: unknown) {
+        const status = (error as { statusCode?: number } | null)?.statusCode;
+        if (status === 404 || status === 410) {
+          await subscriptions.deleteOne({ _id: sub._id, endpoint: sub.endpoint });
+          await finish('expired');
+        } else {
+          const retryable = !status || status === 429 || status >= 500;
+          await finish(retryable && claim.attempts < 3 ? 'retry' : 'failed');
+          console.error('Web push delivery failed', status || 'unknown');
+        }
+      }
+    } catch (error: unknown) {
+      // A concurrent claim or terminal delivery already owns this unique ID.
+      if ((error as { code?: number } | null)?.code !== 11000) console.error('Web push delivery bookkeeping failed');
     }
-  }));
+  };
+  let batch: Promise<void>[] = [];
+  for await (const sub of cursor) {
+    batch.push(send(sub));
+    if (batch.length === 10) { await Promise.allSettled(batch); batch = []; }
+  }
+  await Promise.allSettled(batch);
 }
