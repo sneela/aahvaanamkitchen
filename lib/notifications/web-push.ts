@@ -3,7 +3,7 @@ import webpush from 'web-push';
 import { mongoDb } from '@/lib/mongodb/client';
 import { randomUUID } from 'node:crypto';
 
-export async function notifyAdminDevices(orderNumber: number) {
+export async function notifyAdminDevices(orderNumber: number, retryDeviceIds?: string[]) {
   const publicKey = process.env.VAPID_PUBLIC_KEY;
   const privateKey = process.env.VAPID_PRIVATE_KEY;
   const contact = process.env.VAPID_SUBJECT;
@@ -16,6 +16,7 @@ export async function notifyAdminDevices(orderNumber: number) {
   const cursor = subscriptions.find().batchSize(10);
   const send = async (sub: Awaited<ReturnType<typeof subscriptions.findOne>>) => {
     if (!sub) return;
+    if (retryDeviceIds && !retryDeviceIds.includes(String(sub._id))) return;
     const id = orderNumber + ':' + String(sub._id);
     const token = randomUUID();
     const now = new Date();
@@ -26,7 +27,7 @@ export async function notifyAdminDevices(orderNumber: number) {
         { upsert: true, returnDocument: 'after' }
       );
       if (!claim) return;
-      const finish = async (state: string) => deliveries.updateOne({ _id: id, token }, { $set: { state, leaseUntil: new Date(0), updatedAt: new Date() } });
+      const finish = async (state: string) => deliveries.updateOne({ _id: id, token }, { $set: { state, leaseUntil: new Date(state === 'retry' ? Date.now() + 60000 * claim.attempts : 0), updatedAt: new Date() } });
       try {
         await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys },
           JSON.stringify({ body: 'New order #' + orderNumber + ' received. Open the admin dashboard.', tag: 'order-' + orderNumber }),
@@ -54,4 +55,25 @@ export async function notifyAdminDevices(orderNumber: number) {
     if (batch.length === 10) { await Promise.allSettled(batch); batch = []; }
   }
   await Promise.allSettled(batch);
+}
+
+/** Process a bounded set of due deliveries; safe to invoke concurrently.
+ * A provider acceptance followed by a database failure can still cause a duplicate.
+ */
+export async function retryPendingAdminPush() {
+  const db = await mongoDb();
+  const now = new Date();
+  const pending = await db.collection<{ _id: string; state: string; leaseUntil: Date; attempts: number; updatedAt: Date }>('push_deliveries')
+    .find({ state: { $in: ['retry', 'sending'] }, leaseUntil: { $lte: now }, attempts: { $lt: 3 }, updatedAt: { $gte: new Date(now.getTime() - 86400000) } })
+    .sort({ leaseUntil: 1 }).limit(20).toArray();
+  const groups = new Map<number, string[]>();
+  for (const row of pending) {
+    const separator = row._id.indexOf(':');
+    const number = Number(row._id.slice(0, separator));
+    if (separator < 1 || !Number.isSafeInteger(number) || number < 1) continue;
+    const devices = groups.get(number) ?? [];
+    devices.push(row._id.slice(separator + 1));
+    groups.set(number, devices);
+  }
+  for (const [number, devices] of groups) await notifyAdminDevices(number, devices);
 }
