@@ -2,6 +2,8 @@ import 'server-only';
 import webpush from 'web-push';
 import { mongoDb } from '@/lib/mongodb/client';
 import { randomUUID } from 'node:crypto';
+import type { WithId } from 'mongodb';
+type PushSubscriptionDoc = { endpoint: string; keys: { p256dh: string; auth: string } };
 
 export async function notifyAdminDevices(orderNumber: number, retryDeviceIds?: string[]) {
   const publicKey = process.env.VAPID_PUBLIC_KEY;
@@ -11,10 +13,10 @@ export async function notifyAdminDevices(orderNumber: number, retryDeviceIds?: s
   webpush.setVapidDetails(contact, publicKey, privateKey);
   const db = await mongoDb();
   const deliveries = db.collection<{ _id: string; state: string; leaseUntil: Date; token: string; attempts: number; updatedAt: Date }>('push_deliveries');
-  const subscriptions = db.collection('push_subscriptions');
+  const subscriptions = db.collection<PushSubscriptionDoc>('push_subscriptions');
   // Stream in bounded batches rather than silently dropping devices after 25.
   const cursor = subscriptions.find().batchSize(10);
-  const send = async (sub: Awaited<ReturnType<typeof subscriptions.findOne>>) => {
+  const send = async (sub: WithId<PushSubscriptionDoc>) => {
     if (!sub) return;
     if (retryDeviceIds && !retryDeviceIds.includes(String(sub._id))) return;
     const id = orderNumber + ':' + String(sub._id);
