@@ -2,7 +2,7 @@ import 'server-only';
 import webpush from 'web-push';
 import { mongoDb } from '@/lib/mongodb/client';
 import { randomUUID } from 'node:crypto';
-import type { WithId } from 'mongodb';
+import { ObjectId, type WithId } from 'mongodb';
 type PushSubscriptionDoc = { endpoint: string; keys: { p256dh: string; auth: string } };
 
 export async function notifyAdminDevices(orderNumber: number, retryDeviceIds?: string[]) {
@@ -15,7 +15,7 @@ export async function notifyAdminDevices(orderNumber: number, retryDeviceIds?: s
   const deliveries = db.collection<{ _id: string; state: string; leaseUntil: Date; token: string; attempts: number; updatedAt: Date }>('push_deliveries');
   const subscriptions = db.collection<PushSubscriptionDoc>('push_subscriptions');
   // Stream in bounded batches rather than silently dropping devices after 25.
-  const cursor = subscriptions.find().batchSize(10);
+  const cursor = subscriptions.find(retryDeviceIds ? { _id: { $in: retryDeviceIds.filter(id => /^[a-f0-9]{24}$/i.test(id)).map(id => new ObjectId(id)) } } : {}).batchSize(10);
   const send = async (sub: WithId<PushSubscriptionDoc>) => {
     if (!sub) return;
     if (retryDeviceIds && !retryDeviceIds.includes(String(sub._id))) return;
