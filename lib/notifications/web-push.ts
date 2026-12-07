@@ -63,6 +63,7 @@ export async function notifyAdminDevices(orderNumber: number, retryDeviceIds?: s
  * A provider acceptance followed by a database failure can still cause a duplicate.
  */
 export async function retryPendingAdminPush() {
+  if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !process.env.VAPID_SUBJECT) return;
   const db = await mongoDb();
   const now = new Date();
   const pending = await db.collection<{ _id: string; state: string; leaseUntil: Date; attempts: number; updatedAt: Date }>('push_deliveries')
@@ -77,5 +78,16 @@ export async function retryPendingAdminPush() {
     devices.push(row._id.slice(separator + 1));
     groups.set(number, devices);
   }
-  for (const [number, devices] of groups) await notifyAdminDevices(number, devices);
+  for (const [number, devices] of groups) {
+    // Revoked subscriptions must not keep occupying the bounded retry queue.
+    const validIds = devices.filter(id => /^[a-f0-9]{24}$/i.test(id)).map(id => new ObjectId(id));
+    const active = await db.collection<PushSubscriptionDoc>('push_subscriptions')
+      .find({ _id: { $in: validIds } }).project({ _id: 1 }).toArray();
+    const activeIds = new Set(active.map(sub => String(sub._id)));
+    const revoked = devices.filter(id => !activeIds.has(id)).map(id => number + ':' + id);
+    if (revoked.length) await db.collection<{ _id: string; state: string; leaseUntil: Date; updatedAt: Date }>('push_deliveries')
+      .updateMany({ _id: { $in: revoked }, state: { $in: ['retry', 'sending'] }, leaseUntil: { $lte: now } },
+        { $set: { state: 'expired', updatedAt: new Date() } });
+    if (activeIds.size) await notifyAdminDevices(number, [...activeIds]);
+  }
 }
