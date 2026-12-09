@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requireAdmin } from '@/lib/auth/session';
 import { mongoDb } from '@/lib/mongodb/client';
 import { jsonError, parseBody } from '@/lib/api';
+import { retryPendingAdminPush } from '@/lib/notifications/web-push';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } };
@@ -24,6 +25,8 @@ export async function POST(request: NextRequest) {
     await db.collection('push_subscriptions').updateOne({ endpoint: sub.endpoint }, {
       $set: { endpoint: sub.endpoint, keys: sub.keys, updated_at: new Date() }
     }, { upsert: true });
+    // Recover due deliveries when an owner explicitly registers a device.
+    await retryPendingAdminPush().catch(() => console.error('Web push retry processing failed'));
     return NextResponse.json({ ok: true });
   } catch (e) { return jsonError(e, 'Unable to save notification subscription'); }
 }
