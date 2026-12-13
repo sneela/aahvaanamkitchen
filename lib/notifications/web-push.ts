@@ -3,6 +3,7 @@ import webpush from 'web-push';
 import { mongoDb } from '@/lib/mongodb/client';
 import { randomUUID } from 'node:crypto';
 import { ObjectId, type WithId } from 'mongodb';
+import { isTrustedPushEndpoint } from './push-endpoint';
 type PushSubscriptionDoc = { endpoint: string; keys: { p256dh: string; auth: string } };
 
 export async function notifyAdminDevices(orderNumber: number, retryDeviceIds?: string[]) {
@@ -18,6 +19,10 @@ export async function notifyAdminDevices(orderNumber: number, retryDeviceIds?: s
   const cursor = subscriptions.find(retryDeviceIds ? { _id: { $in: retryDeviceIds.filter(id => /^[a-f0-9]{24}$/i.test(id)).map(id => new ObjectId(id)) } } : {}).batchSize(10);
   const send = async (sub: WithId<PushSubscriptionDoc>) => {
     if (!sub) return;
+    if (!isTrustedPushEndpoint(sub.endpoint)) {
+      await subscriptions.deleteOne({ _id: sub._id, endpoint: sub.endpoint });
+      return;
+    }
     if (retryDeviceIds && !retryDeviceIds.includes(String(sub._id))) return;
     const id = orderNumber + ':' + String(sub._id);
     const token = randomUUID();
