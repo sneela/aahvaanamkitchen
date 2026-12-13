@@ -3,11 +3,11 @@ import { requireAdmin } from '@/lib/auth/session';
 import { mongoDb } from '@/lib/mongodb/client';
 import { jsonError, parseBody } from '@/lib/api';
 import { retryPendingAdminPush } from '@/lib/notifications/web-push';
+import { isTrustedPushEndpoint } from '@/lib/notifications/push-endpoint';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } };
-const valid = (s: any): s is Subscription => s && typeof s.endpoint === 'string' &&
-  s.endpoint.length < 2048 && s.endpoint.startsWith('https://') &&
+const valid = (s: any): s is Subscription => s && isTrustedPushEndpoint(s.endpoint) &&
   typeof s.keys?.p256dh === 'string' && s.keys.p256dh.length < 256 &&
   typeof s.keys?.auth === 'string' && s.keys.auth.length < 256;
 export async function GET() {
