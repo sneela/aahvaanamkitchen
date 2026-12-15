@@ -15,8 +15,9 @@ export async function POST(request: NextRequest) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('Invalid order');
     const b = body as Record<string, unknown>;
     const name = typeof b.customer_name === 'string' ? b.customer_name.trim() : '';
-    const phone = typeof b.customer_phone === 'string' ? b.customer_phone.trim() : '';
-    if (!name || name.length > 120 || !/^\+?[\d() .-]{7,30}$/.test(phone)) return fail('Customer name and valid phone are required');
+    const phone = typeof b.customer_phone === 'string' ? b.customer_phone.normalize('NFKC').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u2010-\u2015\u2212]/g, '-').trim() : '';
+    if (!name || name.length > 120) return fail('Customer name is required (maximum 120 characters)');
+    if (!/^\+?[\d() .-]{7,30}$/.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, ''))) return fail('Enter a valid customer phone number (7–15 digits)');
     if (b.fulfillment !== 'pickup' && b.fulfillment !== 'delivery') return fail('Invalid fulfillment');
     if (typeof b.requested_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(b.requested_date) || Number.isNaN(Date.parse(b.requested_date+'T12:00:00Z'))) return fail('Invalid date');
     if (typeof b.requested_time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(b.requested_time)) return fail('Invalid time');
