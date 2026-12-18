@@ -23,7 +23,8 @@ export async function GET(request: NextRequest) {
     const search = (request.nextUrl.searchParams.get('q') || '').trim().slice(0, 100);
     const orderNumberSearch = /^#(\d+)$/.exec(search)?.[1];
     const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const phoneDigits = /^[+\d().\s-]+$/.test(search) ? search.replace(/\D/g, '') : '';
+    const normalizedPhoneSearch = search.normalize('NFKC').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u2010-\u2015\u2212]/g, '-');
+    const phoneDigits = /^[+\d().\s-]+$/.test(normalizedPhoneSearch) ? normalizedPhoneSearch.replace(/\D/g, '') : '';
     const phonePattern = phoneDigits.length >= 4 ? phoneDigits.split('').join('[^0-9]*') : '';
     const textQuery = search ? { $or: [
       { customer_name: { $regex: escaped, $options: 'i' } },
