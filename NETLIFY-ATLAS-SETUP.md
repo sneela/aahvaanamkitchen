@@ -86,3 +86,12 @@ The local unit tests check valid and invalid scrypt hashes, email normalization,
 ### Diagnosing an unexpected 500 without leaking secrets
 
 Starting with the November 3 feature-branch update, unexpected login exceptions are logged privately as `Admin login server failure` with `reason: unexpected_server_error` and an `X-Auth-Trace` correlation ID. The raw MongoDB exception is intentionally not logged because it may contain connection details. A 500 requires checking Atlas/Netlify runtime connectivity separately; it does **not** prove a password mismatch. The log change is only available on the deployment that contains this commit, not automatically on an older `main` deploy. Never paste request payloads, cookies, database URIs, or secret values into support chats.
+
+
+## Troubleshoot new-order push notifications
+
+- Confirm `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` are set for the Netlify **Production Functions runtime**. Keep the existing matching key pair if possible; changing it requires reconnecting every device. Set the subject to a real `mailto:` contact or HTTPS contact URL (not localhost). Never share the private key.
+- The optional `PUSH_RETRY_SECRET` (32 or more random characters) enables scheduled retries, separate from immediate order notifications.
+- On each device, open the same HTTPS website address and sign in to the admin dashboard. For iPhone, use the Home Screen web app. Choose **Repair notifications**, then **Send test notification**.
+- If the provider accepts the test but nothing displays, check OS notification permission, focus/do-not-disturb and battery settings. Provider acceptance alone does not prove the phone displayed the notification. Check Netlify Functions logs for sanitized `Order push unavailable`, `Web push test failed` or `Web push delivery failed` entries.
+- New customer orders trigger notifications; manually created admin orders do not trigger new customer-order alerts. Use the test button rather than creating fake production orders.
