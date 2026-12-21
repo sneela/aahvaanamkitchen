@@ -47,14 +47,18 @@ export async function GET(request: NextRequest) {
     const dateQuery = from || to ? { requested_date: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {};
     const query = { ...textQuery, ...dateQuery, ...(statuses.length ? { status: { $in: statuses } } : {}) };
     const collection = db.collection<OrderDoc>('orders');
-    const [totalMatching, orders] = await Promise.all([
+    const [totalMatching, orders, totalOrders, pendingOrders] = await Promise.all([
       collection.countDocuments(query),
       collection.find(query)
       .sort({ created_at: -1, _id: -1 }).skip(offset).limit(PAGE_SIZE).toArray(),
+      collection.countDocuments({}),
+      collection.countDocuments({ status: 'pending' }),
     ]);
     return NextResponse.json({
       orders: orders.map(serialize),
       totalMatching,
+      totalOrders,
+      pendingOrders,
       nextOffset: offset + orders.length < totalMatching ? offset + orders.length : null,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) { return jsonError(error, 'Unable to load older orders'); }

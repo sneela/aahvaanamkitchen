@@ -208,6 +208,30 @@ try{
  assert.ok(!currentCatalogHtml.includes('Jowar Roti'),'Catalog must exclude unavailable products');
  const currentStorefront=await expect('/api/storefront','GET',undefined,200);
  assert.ok(!currentStorefront.data.products.some(p=>p.id==='juwar-roti'),'Storefront must exclude unavailable products');
+ // More than one page, with all pending orders outside the first page.
+ const { _id: _fixtureId, ...fixture } = stored;
+ await db.collection('orders').insertMany(Array.from({length:101}, (_, i) => ({
+   ...fixture, order_number:10000+i, client_request_id:randomUUID(), customer_name:'Pagination Fixture', status:'completed',
+   created_at:new Date(Date.now()+60000+i), updated_at:new Date(),
+ })));
+ const dashboardCounts=(await expect('/api/admin','GET',undefined,200,cookie)).data;
+ assert.equal(dashboardCounts.orders.length,100);
+ assert.equal(dashboardCounts.totalOrders,106);
+ assert.equal(dashboardCounts.pendingOrders,4);
+ assert.ok(dashboardCounts.orders.every(o=>o.status==='completed'));
+ const firstPage=(await expect('/api/admin/orders?offset=0','GET',undefined,200,cookie)).data;
+ assert.equal(firstPage.totalMatching,106);assert.equal(firstPage.nextOffset,100);
+ const olderPage=(await expect('/api/admin/orders?offset=100','GET',undefined,200,cookie)).data;
+ assert.equal(olderPage.orders.length,6);assert.equal(olderPage.nextOffset,null);
+ const filtered=(await expect('/api/admin/orders?offset=0&statuses=pending','GET',undefined,200,cookie)).data;
+ assert.equal(filtered.totalMatching,4);assert.equal(filtered.orders.length,4);
+ for(const page of [firstPage,olderPage,filtered]){assert.equal(page.totalOrders,106);assert.equal(page.pendingOrders,4);}
+ await expect('/api/admin','PATCH',{resource:'order',id:filtered.orders[0].id,status:'accepted'},200,cookie);
+ const afterStatus=(await expect('/api/admin/orders?offset=0&statuses=pending','GET',undefined,200,cookie)).data;
+ assert.equal(afterStatus.totalMatching,3);assert.equal(afterStatus.pendingOrders,3);assert.equal(afterStatus.totalOrders,106);
+ await expect('/api/admin/bulk-orders','POST',{customer_name:'Tray Count Test',customer_phone:'2165550101',requested_date:date,requested_time:'10:00',fulfillment:'pickup',delivery_fee_cents:0,items:[{name:'Custom Tray',unit:'Full tray',quantity:1,unit_price_cents:5000}]},201,cookie);
+ const afterBulk=(await expect('/api/admin','GET',undefined,200,cookie)).data;
+ assert.equal(afterBulk.totalOrders,107);assert.equal(afterBulk.pendingOrders,3);
  await expect('/api/auth/logout','POST',{},200,cookie);
  await expect('/api/admin','GET',undefined,401);
  console.log('MongoDB integration passed: seed, login rate limiting, admin protection, settings, pending orders, idempotency, delivery fees, catering, reviews, specials, status, category management, image uploads, automatic slugs, product edits/deletes, customer order lookup, confirm/reject comments, live catalog synchronization and logout.');

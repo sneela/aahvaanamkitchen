@@ -24,7 +24,7 @@ export async function GET() {
   try {
     await requireAdmin();
     const db = await mongoDb();
-    const [orders, products, categories, settings, specials, reviews, catering, announcements] = await Promise.all([
+    const [orders, products, categories, settings, specials, reviews, catering, announcements, totalOrders, pendingOrders] = await Promise.all([
       db.collection<OrderDoc>('orders').find().sort({ created_at: -1, _id: -1 }).limit(100).toArray(),
       db.collection<ProductDoc>('products').find().sort({ sort_order: 1 }).toArray(),
       db.collection<{ id: string; name: string; sort_order: number; is_active: boolean }>('categories').find().sort({ sort_order: 1 }).toArray(),
@@ -33,8 +33,10 @@ export async function GET() {
       db.collection('reviews').find().sort({ created_at: -1 }).limit(100).toArray(),
       db.collection('catering_inquiries').find().sort({ created_at: -1 }).limit(100).toArray(),
       db.collection('announcements').find().sort({ sort_order: 1, created_at: -1 }).limit(100).toArray(),
+      db.collection<OrderDoc>('orders').countDocuments({}),
+      db.collection<OrderDoc>('orders').countDocuments({ status: 'pending' }),
     ]);
-    return NextResponse.json({ orders: orders.map(serialize), products: products.map(serialize),
+    return NextResponse.json({ orders: orders.map(serialize), totalOrders, pendingOrders, products: products.map(serialize),
       categories: categories.map(c => ({ id: c.id, name: c.name, is_active: c.is_active, sort_order: c.sort_order })), settings: { ...defaultSettings, ...settings },
       specials: specials.map(serialize), reviews: reviews.map(serialize), catering: catering.map(serialize), announcements: announcements.map(serialize) },
       { headers: { 'Cache-Control': 'no-store' } });
