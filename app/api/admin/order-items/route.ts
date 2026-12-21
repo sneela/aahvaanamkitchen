@@ -34,7 +34,8 @@ export async function PATCH(request: NextRequest) {
     const type = existing.discount_type || 'none';
     const value = existing.discount_value || 0;
     const discount = type === 'fixed' ? Math.min(value,subtotal) : type === 'percent' ? Math.round(subtotal*value/100) : 0;
-    const total = subtotal - discount + existing.delivery_fee_cents;
+    const total = subtotal - discount + (existing.delivery_fee_cents ?? 0);
+    if (!Number.isSafeInteger(total) || total < 0 || total > 100000000) return NextResponse.json({error:'Order total exceeds limit'}, {status:422});
     const result = await db.collection<OrderDoc>('orders').updateOne({_id:id,updated_at:existing.updated_at},{$set:{order_items:items,subtotal_cents:subtotal,discount_cents:discount,total_cents:total,updated_at:new Date()}});
     if (!result.matchedCount) return NextResponse.json({error:'Order was changed by another admin. Refresh and retry.'},{status:409});
     return NextResponse.json({totalCents:total});
