@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { ObjectId } from 'mongodb';
+import { createHash } from 'node:crypto';
+import { easternDateTimeMs } from '../lib/time.ts';
 import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../app/api/admin/orders/route.ts', import.meta.url), 'utf8');
@@ -10,6 +13,9 @@ function setup() {
   const calls = [];
   const cursor = { sort: () => cursor, skip: () => cursor, limit: () => cursor, toArray: async () => [{ order_number: 7 }] };
   const modules = {
+    'mongodb': { ObjectId },
+    'node:crypto': { createHash },
+    '@/lib/time': { easternDateTimeMs },
     'next/server': { NextResponse: { json: (body) => ({ status: 200, body }) } },
     '@/lib/auth/session': { requireAdmin: async () => {} },
     '@/lib/mongodb/client': { mongoDb: async () => ({ collection: () => ({
