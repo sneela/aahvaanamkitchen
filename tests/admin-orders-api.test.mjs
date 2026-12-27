@@ -10,7 +10,7 @@ const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.Modu
 function setup() {
   const calls = [];
   const collection = {
-    countDocuments(query) { calls.push(['count', query]); return Promise.resolve(101); },
+    countDocuments(query) { calls.push(['count', query]); return Promise.resolve(query.status === 'pending' ? 7 : Object.keys(query).length === 0 ? 125 : 101); },
     find(query) {
       calls.push(['find', query]);
       return { sort() { return this; }, skip(n) { calls.push(['skip', n]); return this; }, limit() { return this; }, async toArray() { return [{ order_number: 7 }]; } };
@@ -37,7 +37,22 @@ test('admin API combines inclusive date bounds, status OR and search OR in the s
   assert.ok(query.$or.some(x => x.order_number === 7));
   assert.equal(calls[0][1], calls[1][1], 'count and page must use the same filter');
   assert.equal(result.body.totalMatching, 101);
+  assert.equal(result.body.totalOrders, 125);
+  assert.equal(result.body.pendingOrders, 7);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([type]) => type === 'count').slice(1))), [['count', {}], ['count', { status: 'pending' }]]);
   assert.equal(result.body.nextOffset, 1);
+});
+
+test('global counts are independent of the requested page and filters', async () => {
+  const { get } = setup();
+  const first = await get('offset=0&statuses=completed');
+  const next = await get('offset=100&statuses=completed');
+  for (const result of [first, next]) {
+    assert.equal(result.body.totalOrders, 125);
+    assert.equal(result.body.pendingOrders, 7);
+    assert.equal(result.body.totalMatching, 101);
+  }
+  assert.equal(next.body.nextOffset, null);
 });
 
 test('admin API rejects invalid dates, reversed ranges and unsupported statuses before querying orders', async () => {

@@ -120,7 +120,7 @@ function OrderRow({ order, busy, save, refresh, products }: { order: AdminOrder;
   </tr>;
 }
 
-export default function OrderManager({ orders, busy, save, products, refresh: refreshDashboard }: { orders: AdminOrder[]; busy: boolean; save: Save; products: MenuProduct[]; refresh: () => Promise<void> }) {
+export default function OrderManager({ orders, busy, save, products, pendingOrders, onCountsChange }: { orders: AdminOrder[]; busy: boolean; save: Save; products: MenuProduct[]; pendingOrders: number; onCountsChange: (totalOrders: number, pendingOrders: number) => void }) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   useEffect(() => { const timer = setTimeout(() => setQuery(search.trim()), 300); return () => clearTimeout(timer); }, [search]);
@@ -152,6 +152,7 @@ export default function OrderManager({ orders, busy, save, products, refresh: re
       const json = await response.json();
       if (!response.ok) throw new Error(json.error || 'Unable to refresh orders');
       if (requestId !== latestRequest.current) return;
+      onCountsChange(json.totalOrders, json.pendingOrders);
       setFreshOrders(json.orders);
       setAppliedFilters(requestedFilters);
       setTotalMatching(typeof json.totalMatching === 'number' ? json.totalMatching : null);
@@ -160,7 +161,7 @@ export default function OrderManager({ orders, busy, save, products, refresh: re
     } catch (e) { if (requestId === latestRequest.current) setRefreshError(e instanceof Error ? e.message : 'Unable to refresh orders'); }
     finally { if (requestId === latestRequest.current) setRefreshing(false); }
   };
-  useEffect(() => { void refresh(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [query, selectedStatuses, dateMode, startDate, endDate]);
+  useEffect(() => { void refresh(); return () => { latestRequest.current++; }; /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [query, selectedStatuses, dateMode, startDate, endDate]);
   const [olderOrders, setOlderOrders] = useState<AdminOrder[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(orders.length === 100 ? 100 : null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -182,6 +183,8 @@ export default function OrderManager({ orders, busy, save, products, refresh: re
       const json = await response.json();
       if (!response.ok) throw new Error(json.error || 'Unable to load older orders');
       if (requestId !== latestRequest.current) return;
+      onCountsChange(json.totalOrders, json.pendingOrders);
+      setTotalMatching(json.totalMatching);
       setOlderOrders(previous => [...previous, ...json.orders]);
       setNextOffset(json.nextOffset);
     } catch (e) { if (requestId === latestRequest.current) setOlderError(e instanceof Error ? e.message : 'Unable to load older orders'); }
@@ -197,7 +200,7 @@ export default function OrderManager({ orders, busy, save, products, refresh: re
     return true;
   });
   return <section className="admin-orders">
-    <div className="admin-section-heading"><div><h2>Customer orders</h2><p>Review every item, confirm or reject requests, and leave customer-visible updates.</p></div><strong>{loadedOrders.filter(o => o.status === 'pending').length} pending in loaded orders</strong></div>
+    <div className="admin-section-heading"><div><h2>Customer orders</h2><p>Review every item, confirm or reject requests, and leave customer-visible updates.</p></div><strong>{pendingOrders} pending orders (all orders)</strong></div>
     <div className="admin-table-tools">
       <label>Search orders<input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Order number, customer, product or phone" /></label>
       <details style={{position:'relative',minWidth:190}}><summary style={{cursor:'pointer',padding:10,border:'1px solid #ccc',borderRadius:6}}>Statuses: {selectedStatuses.length ? selectedStatuses.length+' selected' : 'All'}</summary><div style={{display:'grid',gap:6,padding:12,background:'var(--background, white)',border:'1px solid #ddd',borderRadius:6,maxHeight:240,overflowY:'auto'}}><label><input type="checkbox" checked={selectedStatuses.length===0} onChange={()=>setSelectedStatuses([])}/> All statuses</label>{statuses.map(([code,label])=><label key={code}><input type="checkbox" checked={selectedStatuses.includes(code)} onChange={e=>setSelectedStatuses(old=>e.target.checked?[...old,code]:old.filter(v=>v!==code))}/> {label}</label>)}</div></details>

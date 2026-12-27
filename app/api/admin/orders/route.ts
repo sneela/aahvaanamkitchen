@@ -23,7 +23,8 @@ export async function GET(request: NextRequest) {
     const search = (request.nextUrl.searchParams.get('q') || '').trim().slice(0, 100);
     const orderNumberSearch = /^#(\d+)$/.exec(search)?.[1];
     const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const phoneDigits = /^[+\d().\s-]+$/.test(search) ? search.replace(/\D/g, '') : '';
+    const normalizedPhoneSearch = search.normalize('NFKC').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u2010-\u2015\u2212]/g, '-');
+    const phoneDigits = /^[+\d().\s-]+$/.test(normalizedPhoneSearch) ? normalizedPhoneSearch.replace(/\D/g, '') : '';
     const phonePattern = phoneDigits.length >= 4 ? phoneDigits.split('').join('[^0-9]*') : '';
     const textQuery = search ? { $or: [
       { customer_name: { $regex: escaped, $options: 'i' } },
@@ -46,14 +47,18 @@ export async function GET(request: NextRequest) {
     const dateQuery = from || to ? { requested_date: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {};
     const query = { ...textQuery, ...dateQuery, ...(statuses.length ? { status: { $in: statuses } } : {}) };
     const collection = db.collection<OrderDoc>('orders');
-    const [totalMatching, orders] = await Promise.all([
+    const [totalMatching, orders, totalOrders, pendingOrders] = await Promise.all([
       collection.countDocuments(query),
       collection.find(query)
       .sort({ created_at: -1, _id: -1 }).skip(offset).limit(PAGE_SIZE).toArray(),
+      collection.countDocuments({}),
+      collection.countDocuments({ status: 'pending' }),
     ]);
     return NextResponse.json({
       orders: orders.map(serialize),
       totalMatching,
+      totalOrders,
+      pendingOrders,
       nextOffset: offset + orders.length < totalMatching ? offset + orders.length : null,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) { return jsonError(error, 'Unable to load older orders'); }
