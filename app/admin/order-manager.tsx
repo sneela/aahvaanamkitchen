@@ -22,6 +22,54 @@ const statuses = [
 ] as const;
 const payments = ['unpaid','paid','refunded'] as const;
 
+function DuplicateOrder({ order, refresh, busy }: { order: AdminOrder; refresh: () => Promise<void>; busy: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [start, setStart] = useState('');
+  const [time, setTime] = useState(order.requested_time);
+  const [count, setCount] = useState('1');
+  const [interval, setInterval] = useState('7');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState('');
+  const n = Number(count);
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(start) && Number.isFinite(Date.parse(start + 'T12:00:00Z')) &&
+    /^([01]\d|2[0-3]):[0-5]\d$/.test(time) && Number.isInteger(n) && n >= 1 && n <= 52;
+  const dates = valid ? Array.from({ length: n }, (_, i) => {
+    const d = new Date(start + 'T12:00:00Z');
+    d.setUTCDate(d.getUTCDate() + i * Number(interval));
+    return d.toISOString().slice(0, 10);
+  }) : [];
+  const duplicate = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid || saving) return;
+    setSaving(true); setError(''); setResult('');
+    try {
+      const response = await fetch('/api/admin/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: order.id, startDate: start, time, count: n, interval: Number(interval) }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Unable to duplicate orders');
+      const copies = data.orders as { number: number; date: string; created: boolean }[];
+      setResult(copies.filter(c => c.created).length + ' created, ' + copies.filter(c => !c.created).length + ' already existed. ' + copies.map(c => '#' + c.number + ' (' + c.date + ')').join(', '));
+      await refresh();
+    } catch (e) {
+      setError((e instanceof Error ? e.message : 'Unable to duplicate orders') + ' Retry the same schedule to avoid duplicate copies.');
+    } finally { setSaving(false); }
+  };
+  return <div style={{ marginTop: 12 }}>
+    <button type="button" className="secondary" disabled={busy || saving} onClick={() => setOpen(v => !v)}>{open ? 'Close duplicate order' : 'Duplicate order'}</button>
+    {open && <form className="admin-order-controls" onSubmit={duplicate}>
+      <p>Copy items, customer details, prices, delivery fee and discount. New orders are confirmed and unpaid. The original stays unchanged.</p>
+      <label>First new order date<input type="date" required value={start} disabled={saving} onChange={e => setStart(e.target.value)} /></label>
+      <label>Pickup / delivery time (Eastern)<input type="time" required value={time} disabled={saving} onChange={e => setTime(e.target.value)} /></label>
+      <label>Number of new orders<input type="number" min="1" max="52" required value={count} disabled={saving} onChange={e => setCount(e.target.value)} /></label>
+      <label>Repeat<select value={interval} disabled={saving || n === 1} onChange={e => setInterval(e.target.value)}><option value="1">Daily</option><option value="7">Weekly</option><option value="14">Every two weeks</option></select></label>
+      {dates.length > 0 && <details open><summary>{dates.length} new order dates</summary><ul>{dates.map(d => <li key={d}>{d} at {time} Eastern</li>)}</ul></details>}
+      <button type="submit" className="primary" disabled={!valid || busy || saving}>{saving ? 'Creating copies…' : 'Create ' + (valid ? n : '') + ' new order(s)'}</button>
+      {error && <p role="alert">{error}</p>}{result && <p role="status">{result}</p>}
+    </form>}
+  </div>;
+}
+
 function OrderRow({ order, busy, save, refresh, products }: { order: AdminOrder; busy: boolean; save: Save; refresh: () => Promise<void>; products: MenuProduct[] }) {
   const [status, setStatus] = useState(order.status);
   const [payment, setPayment] = useState(order.payment_status);
@@ -116,6 +164,7 @@ function OrderRow({ order, busy, save, refresh, products }: { order: AdminOrder;
         </div>
       </form>
       <WhatsAppActions order={order} />
+      <DuplicateOrder order={order} refresh={refresh} busy={busy} />
     </td>
   </tr>;
 }
