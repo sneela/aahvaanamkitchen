@@ -2,7 +2,10 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requireAdmin } from '@/lib/auth/session';
 import { mongoDb } from '@/lib/mongodb/client';
 import { serialize, type OrderDoc } from '@/lib/mongodb/models';
-import { badRequest, jsonError } from '@/lib/api';
+import { badRequest, jsonError, parseBody, isTime } from '@/lib/api';
+import { ObjectId } from 'mongodb';
+import { createHash } from 'node:crypto';
+import { easternDateTimeMs } from '@/lib/time';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -62,4 +65,81 @@ export async function GET(request: NextRequest) {
       nextOffset: offset + orders.length < totalMatching ? offset + orders.length : null,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) { return jsonError(error, 'Unable to load older orders'); }
+}
+
+
+// Admin-created copies are independent, unpaid orders. A stable ID per source/date/time
+// makes retries safe even if a batch was interrupted after some inserts.
+export async function POST(request: NextRequest) {
+  try {
+    await requireAdmin();
+    const b = await parseBody(request);
+    const id = typeof b.id === 'string' ? b.id : '';
+    const start = typeof b.startDate === 'string' ? b.startDate : '';
+    const time = typeof b.time === 'string' ? b.time : '';
+    const count = b.count;
+    const interval = b.interval;
+    if (!/^[a-f0-9]{24}$/i.test(id) || !validCalendarDate(start) || !isTime(time) ||
+        typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 52 ||
+        (interval !== 1 && interval !== 7 && interval !== 14)) return badRequest('Invalid duplicate order schedule', 422);
+    const dates = Array.from({ length: count }, (_, i) => {
+      const date = new Date(start + 'T12:00:00Z');
+      date.setUTCDate(date.getUTCDate() + i * interval);
+      return date.toISOString().slice(0, 10);
+    });
+    const now = Date.now();
+    if (dates.some(date => { const ms = easternDateTimeMs(date, time); return ms === null || ms <= now; }))
+      return badRequest('All dates must have a valid future Eastern time', 422);
+    const db = await mongoDb();
+    const orders = db.collection<OrderDoc>('orders');
+    const source = await orders.findOne({ _id: new ObjectId(id) });
+    if (!source) return badRequest('Original order not found', 404);
+    const validCents = (n: number) => Number.isSafeInteger(n) && n >= 0 && n <= 100000000;
+    if (!source.order_items.length || source.order_items.length > 100 || source.order_items.some(i =>
+      !Number.isSafeInteger(i.quantity) || i.quantity < 1 || !validCents(i.unit_price_cents) ||
+      !validCents(i.quantity * i.unit_price_cents))) return badRequest('Original order has invalid items', 422);
+    const items = source.order_items.map(i => ({ ...i, line_total_cents: i.quantity * i.unit_price_cents }));
+    const subtotal = items.reduce((sum, i) => sum + i.line_total_cents, 0);
+    const fee = source.delivery_fee_cents ?? 0;
+    const type = source.discount_type || 'none';
+    const value = source.discount_value ?? 0;
+    if (!validCents(subtotal) || !validCents(fee) || !Number.isFinite(value) || value < 0 ||
+        (type === 'fixed' && !validCents(value)) || (type === 'percent' && value > 100))
+      return badRequest('Original order has invalid pricing', 422);
+    const discount = type === 'fixed' ? Math.min(value, subtotal) : type === 'percent' ? Math.round(subtotal * value / 100) : 0;
+    const total = subtotal - discount + fee;
+    if (!validCents(total)) return badRequest('Order total exceeds limit', 422);
+    const results: { number: number; date: string; created: boolean }[] = [];
+    for (const date of dates) {
+      const key = 'admin-copy-' + source._id!.toHexString() + '-' + date + '-' + time;
+      const copyId = new ObjectId(createHash('sha256').update(key).digest('hex').slice(0, 24));
+      let existing = await orders.findOne({ _id: copyId });
+      let created = false;
+      if (!existing) {
+        const counter = await db.collection<{ _id: string; value: number }>('counters').findOneAndUpdate(
+          { _id: 'order' }, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after' });
+        if (!counter) throw new Error('Order counter unavailable');
+        const timestamp = new Date();
+        const copy: OrderDoc = {
+          _id: copyId, client_request_id: key, order_number: counter.value,
+          customer_name: source.customer_name, customer_phone: source.customer_phone,
+          fulfillment: source.fulfillment, delivery_address: source.delivery_address,
+          customer_notes: source.customer_notes, requested_date: date, requested_time: time,
+          status: 'accepted', payment_status: 'unpaid', order_items: items,
+          subtotal_cents: subtotal, delivery_fee_cents: fee, discount_type: type,
+          discount_value: value, discount_cents: discount, discount_reason: source.discount_reason,
+          total_cents: total, created_at: timestamp, updated_at: timestamp,
+        };
+        try { await orders.insertOne(copy); existing = copy; created = true; }
+        catch (error) {
+          if (!(error && typeof error === 'object' && 'code' in error && error.code === 11000)) throw error;
+          existing = await orders.findOne({ _id: copyId });
+          if (!existing) throw error;
+        }
+      }
+      if (existing.client_request_id !== key) throw new Error('Order ID conflict');
+      results.push({ number: existing.order_number, date, created });
+    }
+    return NextResponse.json({ orders: results }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (error) { return jsonError(error, 'Unable to finish copying orders. Retry the same schedule to recover any missing copies.'); }
 }
