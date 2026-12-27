@@ -232,6 +232,33 @@ try{
  await expect('/api/admin/bulk-orders','POST',{customer_name:'Tray Count Test',customer_phone:'2165550101',requested_date:date,requested_time:'10:00',fulfillment:'pickup',delivery_fee_cents:0,items:[{name:'Custom Tray',unit:'Full tray',quantity:1,unit_price_cents:5000}]},201,cookie);
  const afterBulk=(await expect('/api/admin','GET',undefined,200,cookie)).data;
  assert.equal(afterBulk.totalOrders,107);assert.equal(afterBulk.pendingOrders,3);
+ // Duplicate a paid completed order into eight independent weekly orders.
+ const schedule={id:String(stored._id),startDate:date,time:'18:00',count:8,interval:7};
+ await expect('/api/admin/orders','POST',schedule,401);
+ await expect('/api/admin/orders','POST',{...schedule,count:53},422,cookie);
+ await expect('/api/admin/orders','POST',{...schedule,startDate:'2026-02-30'},422,cookie);
+ await expect('/api/admin/orders','POST',{...schedule,startDate:'2000-01-01'},422,cookie);
+ const copies=(await expect('/api/admin/orders','POST',schedule,200,cookie)).data.orders;
+ assert.equal(copies.length,8);
+ assert.ok(copies.every(c=>c.created));
+ assert.equal(new Set(copies.map(c=>c.number)).size,8);
+ assert.equal(Date.parse(copies[7].date)-Date.parse(copies[0].date),49*86400000);
+ const copiedDocs=await db.collection('orders').find({order_number:{$in:copies.map(c=>c.number)}}).toArray();
+ assert.equal(copiedDocs.length,8);
+ for(const copy of copiedDocs){
+   assert.equal(copy.status,'accepted');assert.equal(copy.payment_status,'unpaid');
+   assert.equal(copy.status_comment,undefined);assert.equal(copy.requested_time,'18:00');
+   assert.equal(copy.total_cents,2300);assert.equal(copy.delivery_fee_cents,300);
+   assert.deepEqual(copy.order_items,stored.order_items);
+   assert.equal(copy.customer_phone,stored.customer_phone);
+ }
+ const retried=(await expect('/api/admin/orders','POST',schedule,200,cookie)).data.orders;
+ assert.deepEqual(retried,copies.map(c=>({...c,created:false})));
+ assert.equal(await db.collection('orders').countDocuments(),115);
+ const originalAfterCopy=await db.collection('orders').findOne({_id:stored._id});
+ assert.equal(originalAfterCopy.status,'completed');assert.equal(originalAfterCopy.payment_status,'paid');
+ const copiedCounts=(await expect('/api/admin/orders?offset=0','GET',undefined,200,cookie)).data;
+ assert.equal(copiedCounts.totalOrders,115);assert.equal(copiedCounts.pendingOrders,3);
  await expect('/api/auth/logout','POST',{},200,cookie);
  await expect('/api/admin','GET',undefined,401);
  console.log('MongoDB integration passed: seed, login rate limiting, admin protection, settings, pending orders, idempotency, delivery fees, catering, reviews, specials, status, category management, image uploads, automatic slugs, product edits/deletes, customer order lookup, confirm/reject comments, live catalog synchronization and logout.');
