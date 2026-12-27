@@ -3,7 +3,7 @@ import { requireAdmin } from '@/lib/auth/session';
 import { mongoDb } from '@/lib/mongodb/client';
 import { serialize, type OrderDoc } from '@/lib/mongodb/models';
 import { badRequest, jsonError, parseBody, isTime } from '@/lib/api';
-import { ObjectId } from 'mongodb';
+import { ObjectId, type WithId } from 'mongodb';
 import { createHash } from 'node:crypto';
 import { easternDateTimeMs } from '@/lib/time';
 
@@ -120,7 +120,7 @@ export async function POST(request: NextRequest) {
           { _id: 'order' }, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after' });
         if (!counter) throw new Error('Order counter unavailable');
         const timestamp = new Date();
-        const copy: OrderDoc = {
+        const copy: WithId<OrderDoc> = {
           _id: copyId, client_request_id: key, order_number: counter.value,
           customer_name: source.customer_name, customer_phone: source.customer_phone,
           fulfillment: source.fulfillment, delivery_address: source.delivery_address,
@@ -137,7 +137,7 @@ export async function POST(request: NextRequest) {
           if (!existing) throw error;
         }
       }
-      if (existing.client_request_id !== key) throw new Error('Order ID conflict');
+      if (!existing || existing.client_request_id !== key) throw new Error('Order ID conflict');
       results.push({ number: existing.order_number, date, created });
     }
     return NextResponse.json({ orders: results }, { headers: { 'Cache-Control': 'no-store' } });
